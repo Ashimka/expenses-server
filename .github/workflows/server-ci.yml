@@ -1,0 +1,65 @@
+name: server-ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read # не write — этап 0 ничего не публикует
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services: # §9 п.2: реальная PG в CI, не мок. Один сервис, не "db + redis".
+      postgres:
+        image: postgres:15-alpine # 15 — §3 ТЗ "PostgreSQL 15+", не "latest" (latest = 18 в 2026, не то)
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: expenses_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"    # не wait-for-it.sh — встроенный healthcheck,
+          --health-interval 10s                     # не отдельный контейнер[^18] — pg_isready,
+          --health-timeout 5s                       # не скрипт-обёртка; скрипт — лишняя зависимость)
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v6 # v6 — не "latest"; pin, не плавающий тег[^19]
+
+      - name: Set up Node
+        uses: actions/setup-node@v7 # v7 — pin. node-version из .nvmrc, не "24" в YAML —
+        with: # иначе через месяц "у меня 22, в CI 24" не ловится
+          node-version-file: .nvmrc # .nvmrc — единственный источник версии, не workflow
+          cache: npm # package-lock.json коммитится (0.2) — cache работает
+
+      - name: Install dependencies
+        run: npm ci # ci, не install — lockfile обязателен, не "обновить"
+
+      - name: Wait for Postgres
+        run: |
+          for i in $(seq 1 30); do
+            pg_isready -h localhost -p 5432 -U postgres && break
+            sleep 1
+          done                                     # 30 попыток по 1с, не "sleep 10" вслепую —
+                                                   # healthcheck сервиса уже держит, но race на первом
+                                                   # коннекте ловится только этим, не healthcheck-ом
+
+      - name: Create test database
+        run: |
+          PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -tc \
+            "SELECT 1 FROM pg_database WHERE datname='expenses_test'" | grep -q 1 \
+            || PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -c "CREATE DATABASE expenses_test"
+        # не "в docker-compose создать" — сервис выше уже создал expenses_test (POSTGRES_DB).
+        # Эта команда — страховка от «сервис поднялся, базы ещё нет» (race выше), не вторая база.
+
+      - name: Run migrations
+        run: npm run db:migrate # этап 1.1 — 001_initial.sql. На этапе 0 файла нет —
+        # шаг зелёный на пустой миграции (команда существует, делает ничего). Не "потом добавить" —
+        # если на этапе 0 команды нет, на этапе 1.1 её добавят криво. Файл есть, пустой.
+
+      - name: Run tests
+        run: npm test # node:test на пустом сьюте → 0 тестов = зелёный.
+        env: # Не "нет тестов = красный". Это проверяется на этапе 0,
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/expenses_test # не «потом»
