@@ -1,272 +1,191 @@
 openapi: 3.1.0
 info:
-  title: Expenses Sync API
-  version: 0.0.1
-  description: >-
-    Контракт синхронизации расходов. Единственный источник истины для
-    POST /api/v1/sync (ТЗ §6) и POST /api/v1/auth/login (§6.2). Ничего
-    кроме этих двух путей в первой версии нет: /expenses, /categories,
-    /register — вне рамок (§10). Расхождение этого файла с кодом —
-    баг в коде, не в файле.
+  title: expenses-server
+  version: 0.3.0
+  description: 'Этап 0.3: ровно 3 пути — /auth/request-code, /auth/verify-code, /sync. Schemas только
+    под них.'
 servers:
-  - url: http://localhost:3000/api/v1
-    description: "dev (этап 1.2, docker-compose локально — не в CI, этап 0.4)"
+- url: http://localhost:3000
+  description: локальная разработка
 paths:
-  /auth/login:
+  /auth/request-code:
     post:
-      operationId: login
-      summary: "Вход. Возвращает access + refresh. Ротация refresh — §6.2, не здесь."
-      tags:
-        - auth
-      security: []
+      summary: Запросить код подтверждения на email
+      operationId: requestCode
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LoginRequest"
+              $ref: '#/components/schemas/EmailRequest'
       responses:
-        "200":
-          description: "Вход успешен"
+        '200':
+          description: Код отправлен на email
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LoginResponse"
-        "401":
-          description: "Неверный email/пароль. Тело — без причин (§7 п.4: не логируем)."
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          description: Невалидный email
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Слишком частый запрос для этого email
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security: []
+  /auth/verify-code:
+    post:
+      summary: Проверить код и получить токен
+      operationId: verifyCode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyRequest'
+      responses:
+        '200':
+          description: Код верен, выдан токен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifyResponse'
+        '401':
+          description: Неверный или просроченный код
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security: []
   /sync:
     post:
+      summary: Синхронизация изменений клиента и сервера
       operationId: sync
-      summary: >-
-        Pull + push в одном раунде, идемпотентно по (id, local_rev).
-        §6.1: since=-infinity → все неудалённые записи пользователя,
-        батчами по 200, ORDER BY server_updated_at ASC.
-      tags:
-        - sync
       security:
-        - bearerAuth: []
+      - BearerAuth: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SyncPacket"
-            examples:
-              firstSync:
-                summary: "Первый логин на новом устройстве — since=-infinity, пустой пакет"
-                value:
-                  since: "-infinity"
-                  client_changes: []
-              retryOldAfterNew:
-                summary: "Ретрай старого пакета после нового (§6.3 backoff) — идемпотентность"
-                value:
-                  since: "2026-12-09T18:00:00.000Z"
-                  client_changes:
-                    - id: "00000000-0000-4000-8000-000000000001"
-                      user_id: "00000000-0000-4000-8000-000000000002"
-                      amount: 500
-                      currency: "RUB"
-                      category: "purchase"
-                      note: null
-                      expense_date: "2026-12-09"
-                      created_at: "2026-12-09T10:00:00Z"
-                      updated_at: "2026-12-09T09:00:00Z"
-                      local_rev: 1
-                      deleted: false
+              $ref: '#/components/schemas/SyncRequest'
       responses:
-        "200":
-          description: "Пакет принят. server_changes отсортированы ASC — §6.1 п.5."
+        '200':
+          description: Изменения сервера с момента since
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SyncResult"
-        "400":
-          description: >-
-            Невалидный пакет (validateSyncPacket, рубеж №2 из ответа про
-            инъекции). До queries.ts, до лога тела (§7 п.4).
-        "401":
-          description: >-
-            access истёк. Клиент делает refresh (1 попытка), вторая 401 →
-            экран входа, локальные данные не трогать (§6.2).
+                $ref: '#/components/schemas/SyncResponse'
+        '401':
+          description: Невалидный или просроченный токен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   securitySchemes:
-    bearerAuth:
+    BearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
   schemas:
-    LoginRequest:
+    EmailRequest:
       type: object
       required:
-        - email
-        - password
-      additionalProperties: false
+      - email
       properties:
         email:
           type: string
           format: email
-          minLength: 3
-          maxLength: 254
-        password:
-          type: string
-          minLength: 8
-          maxLength: 128
-          description: "Не логируется никогда (§7 п.4). format не указываем — не строка-вывод."
-    LoginResponse:
+          example: user@example.com
+      additionalProperties: false
+    VerifyRequest:
       type: object
       required:
-        - access
-        - refresh
-      additionalProperties: false
+      - email
+      - code
       properties:
-        access:
+        email:
           type: string
-          description: "Короткий, ~15 мин. В заголовке Authorization: Bearer."
-        refresh:
+          format: email
+        code:
           type: string
-          description: "Длинный, 30 дней, одноразовый. Ротация — refresh_version (§6.2, запрос 7)."
-    SyncPacket:
+          minLength: 4
+          maxLength: 8
+      additionalProperties: false
+    SyncRequest:
       type: object
       required:
-        - since
-        - client_changes
-      additionalProperties: false
+      - since
       properties:
         since:
-          oneOf:
-            - type: string
-              format: date-time
-              pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T"
-              description: "ISO-8601 UTC. Последний полученный server_updated_at."
-            - type: string
-              const: "-infinity"
-          description: >-
-            "-infinity" = первый pull на новом устройстве (§6.1 п.4, §6.4 п.3).
-            Не enum — только эти две формы, oneOf их различает.
-        client_changes:
+          type: string
+          format: date-time
+          description: ISO timestamp последней синхронизации
+        changes:
           type: array
-          maxItems: 200
           items:
-            $ref: "#/components/schemas/ClientExpense"
-    ClientExpense:
+            type: object
+          description: изменения клиента с since (этап 1 — конкретная схема)
+      additionalProperties: false
+    SyncResponse:
       type: object
       required:
-        - id
-        - user_id
-        - amount
-        - currency
-        - category
-        - expense_date
-        - created_at
-        - updated_at
-        - local_rev
-      additionalProperties: false
+      - serverChanges
+      - serverTime
       properties:
-        id:
-          type: string
-          format: uuid
-          description: "Клиентский UUID v4, генерируется ДО первой синхронизации (§5.1)."
-        user_id:
-          type: string
-          format: uuid
-        amount:
-          type: number
-          description: 'В валюте записи (§5.1), не в "основной". Конвертация — только на UI.'
-        currency:
-          type: string
-          minLength: 3
-          maxLength: 3
-        category:
-          oneOf:
-            - type: string
-              enum:
-                - purchase
-                - transport
-                - other
-            - type: string
-              pattern: "^custom:.+$"
-          description: "Строка-ключ, не id (§5.2). Дедуп (user_id, key) — запрос 6, не схема."
-        note:
-          type:
-            - string
-            - "null"
-          maxLength: 500
-        expense_date:
-          type: string
-          pattern: '^\d{4}-\d{2}-\d{2}$'
-        created_at:
+        serverChanges:
+          type: array
+          items:
+            type: object
+        serverTime:
           type: string
           format: date-time
-          description: "Ставит КЛИЕНТ. Сервер не перезаписывает (§6.1 п.2). Не now()."
-        updated_at:
-          type: string
-          format: date-time
-          description: "Клиентская версия. Единственный источник last-write-wins (§6.1 п.3)."
-        local_rev:
-          type: integer
-          minimum: 1
-          description: "Монотонно растёт при каждой локальной правке. Ключ идемпотентности с id."
-        deleted:
+      additionalProperties: false
+    OkResponse:
+      type: object
+      required:
+      - ok
+      properties:
+        ok:
           type: boolean
-          default: false
-    SyncResult:
+          const: true
+      additionalProperties: false
+    Error:
       type: object
       required:
-        - server_time
-        - server_changes
-        - conflicts
-        - accepted
-      additionalProperties: false
+      - error
+      - message
       properties:
-        server_time:
+        error:
           type: string
-          format: date-time
-          description: "Время сервера на момент ответа. Не для last-write-wins — только для since."
-        server_changes:
-          type: array
-          items:
-            $ref: "#/components/schemas/ServerExpense"
-          description: "§6.1 п.5: отсортированы server_updated_at ASC. Клиент применяет строго по порядку."
-        conflicts:
-          type: array
-          items:
-            $ref: "#/components/schemas/Conflict"
-          description: "Только если серверная запись новее клиентской по updated_at (§6.1 п.3)."
-        accepted:
-          type: array
-          items:
-            type: string
-            format: uuid
-          description: 'Какие client_changes приняты → клиент ставит synced=1 (§6.1 п.1). Не "все".'
-    ServerExpense:
-      allOf:
-        - $ref: "#/components/schemas/ClientExpense"
-        - type: object
+          description: конкретный код ошибки, не общий текст
+        message:
+          type: string
+      additionalProperties: false
+    VerifyResponse:
+      type: object
+      required:
+      - token
+      - user
+      properties:
+        token:
+          type: string
+        user:
+          type: object
           required:
-            - server_updated_at
+          - id
+          - email
           properties:
-            server_updated_at:
+            id:
               type: string
-              format: date-time
-              description: "Серверная версия записи. ORDER BY этого поля ASC — §6.1 п.5. Не updated_at."
-    Conflict:
-      type: object
-      required:
-        - id
-        - server_version
-        - client_version
-        - resolution
+            email:
+              type: string
+              format: email
+          additionalProperties: false
       additionalProperties: false
-      properties:
-        id:
-          type: string
-          format: uuid
-        server_version:
-          $ref: "#/components/schemas/ServerExpense"
-        client_version:
-          $ref: "#/components/schemas/ClientExpense"
-        resolution:
-          type: string
-          enum:
-            - server_wins
-            - merged_note
