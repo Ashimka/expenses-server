@@ -21,9 +21,9 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres"    # не wait-for-it.sh — встроенный healthcheck,
-          --health-interval 10s                     # не отдельный контейнер[^18] — pg_isready,
-          --health-timeout 5s                       # не скрипт-обёртка; скрипт — лишняя зависимость)
+          --health-cmd "pg_isready -U postgres"    
+          --health-interval 10s                    
+          --health-timeout 5s                      
           --health-retries 5
     steps:
       - uses: actions/checkout@v6 # v6 — не "latest"; pin, не плавающий тег[^19]
@@ -42,9 +42,7 @@ jobs:
           for i in $(seq 1 30); do
             pg_isready -h localhost -p 5432 -U postgres && break
             sleep 1
-          done                                     # 30 попыток по 1с, не "sleep 10" вслепую —
-                                                   # healthcheck сервиса уже держит, но race на первом
-                                                   # коннекте ловится только этим, не healthcheck-ом
+          done
 
       - name: Create test database
         run: |
