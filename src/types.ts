@@ -20,6 +20,8 @@ export interface SyncRequest {
 export interface SyncResponse {
   serverChanges: unknown[];
   serverTime: string;
+  conflicts: unknown[];
+  accepted: string[];
 }
 
 export interface ErrorResponse {

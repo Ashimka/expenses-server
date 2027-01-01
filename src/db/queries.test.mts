@@ -4,8 +4,12 @@
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 
-const Q = readFileSync(new URL("./queries.ts", import.meta.url), "utf8");
+const Q = readFileSync(
+  resolve(process.cwd(), "src", "db", "queries.ts"),
+  "utf8",
+);
 
 // строка 1: вставка расхода с КЛИЕНТСКИМ UUID — колонки id/user_id в списке,
 // created_at в списке вставки (не DEFAULT now()), 12 параметров.

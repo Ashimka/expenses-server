@@ -115,8 +115,7 @@ components:
           format: email
         code:
           type: string
-          minLength: 4
-          maxLength: 8
+          pattern: "^[0-9]{6}$"
       additionalProperties: false
     SyncRequest:
       type: object
@@ -129,6 +128,7 @@ components:
           description: ISO timestamp последней синхронизации
         changes:
           type: array
+          maxItems: 200
           items:
             type: object
           description: изменения клиента с since (этап 1 — конкретная схема)
